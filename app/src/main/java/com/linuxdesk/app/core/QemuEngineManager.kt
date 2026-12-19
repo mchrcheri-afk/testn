@@ -40,7 +40,39 @@ class QemuEngineManager(private val context: Context) {
     private val vmStorageDir: File
         get() = File(context.filesDir, "vms").apply { mkdirs() }
 
+    private val qemuPackagesDir: File
+        get() = File(context.filesDir, "qemu_packages")
+
+    private fun findExtractedQemuBinary(useArm64: Boolean): File? {
+        if (!qemuPackagesDir.exists()) return null
+        val candidates = if (useArm64) {
+            listOf("qemu-system-aarch64", "libqemu-system-aarch64.so")
+        } else {
+            listOf("qemu-system-x86_64", "libqemu-system-x86_64.so")
+        }
+        return qemuPackagesDir.walkTopDown().firstOrNull { file ->
+            file.isFile && file.name in candidates
+        }?.also { it.setExecutable(true, false) }
+    }
+
+    private fun findExtractedBios(useArm64: Boolean): File? {
+        if (!qemuPackagesDir.exists()) return null
+        val targetName = if (useArm64) "edk2-aarch64-code.fd" else "edk2-x86_64-code.fd"
+        return qemuPackagesDir.walkTopDown().firstOrNull { it.isFile && it.name == targetName }
+    }
+
+    private fun buildLdLibraryPath(): String {
+        val paths = mutableListOf(nativeDir.absolutePath)
+        if (qemuPackagesDir.exists()) {
+            qemuPackagesDir.walkTopDown()
+                .filter { it.isDirectory && (it.name == "lib" || it.name == "libs") }
+                .forEach { paths.add(it.absolutePath) }
+        }
+        return paths.distinct().joinToString(":")
+    }
+
     fun isQemuBinaryInstalled(useArm64: Boolean = true): Boolean {
+        if (findExtractedQemuBinary(useArm64) != null) return true
         val binName = if (useArm64) "libqemu-system-aarch64.so" else "libqemu-system-x86_64.so"
         val binFile = File(nativeDir, binName)
         return binFile.exists() && binFile.canExecute()
@@ -51,7 +83,14 @@ class QemuEngineManager(private val context: Context) {
         if (!diskFile.exists()) {
             val qemuImg = File(nativeDir, "libqemu-img.so")
             if (qemuImg.exists()) {
-                val cmd = listOf(qemuImg.absolutePath, "create", "-f", "qcow2", diskFile.absolutePath, "${diskGb}G")
+                val cmd = listOf(
+                    qemuImg.absolutePath,
+                    "create",
+                    "-f",
+                    "qcow2",
+                    diskFile.absolutePath,
+                    "${diskGb}G"
+                )
                 ProcessBuilder(cmd).redirectErrorStream(true).start().waitFor()
             } else {
                 // Create placeholder metadata file until native binaries are bundled
@@ -64,14 +103,18 @@ class QemuEngineManager(private val context: Context) {
     suspend fun startVm(config: VmLaunchConfig) = withContext(Dispatchers.IO) {
         if (_isRunning.value) return@withContext
 
-        val binName = if (config.useArm64Target) "libqemu-system-aarch64.so" else "libqemu-system-x86_64.so"
-        val qemuBin = File(nativeDir, binName)
+        val binName = if (config.useArm64Target) {
+            "libqemu-system-aarch64.so"
+        } else {
+            "libqemu-system-x86_64.so"
+        }
+        val qemuBin = findExtractedQemuBinary(config.useArm64Target) ?: File(nativeDir, binName)
         val diskFile = prepareVirtualDisk(config.vmId, config.diskGb)
 
         if (!qemuBin.exists()) {
             val previewCmd = buildPreviewCommand(config, diskFile.absolutePath)
             _engineLogs.value = buildString {
-                appendLine("تنبيه: ثنائيات QEMU ($binName) غير مدمجة في مجلد jniLibs/arm64-v8a بعد.")
+                appendLine("تنبيه: ثنائيات QEMU ($binName) غير مدمجة في مجلد jniLibs/arm64-v8a ولا في qemu_packages بعد.")
                 appendLine("تم تجهيز القرص الافتراضي (${diskFile.name}) وبناء سطر التشغيل:")
                 append(previewCmd)
             }
@@ -103,9 +146,14 @@ class QemuEngineManager(private val context: Context) {
             }
         }
 
+        // Attach UEFI/BIOS firmware if present inside extracted qemu_packages
+        findExtractedBios(config.useArm64Target)?.let { biosFile ->
+            cmd.addAll(listOf("-bios", biosFile.absolutePath))
+        }
+
         try {
             val pb = ProcessBuilder(cmd)
-            pb.environment()["LD_LIBRARY_PATH"] = nativeDir.absolutePath
+            pb.environment()["LD_LIBRARY_PATH"] = buildLdLibraryPath()
             pb.redirectErrorStream(true)
             activeProcess = pb.start()
             _isRunning.value = true
