@@ -1038,3 +1038,12 @@ private fun getFileNameFromUri(context: Context, uri: Uri): String {
     }
     return result ?: uri.lastPathSegment ?: "linux-system.iso"
 }
+private fun copyQemuPackageToInternal(context: Context, uri: Uri): String {
+    val pkgDir = File(context.filesDir, "qemu_packages").apply { mkdirs() }
+    val fileName = getFileNameFromUri(context, uri).ifBlank { "vectras-vm-arm64-v8a.tar.gz" }
+    val outFile = File(pkgDir, fileName)
+    context.contentResolver.openInputStream(uri)?.use { input ->
+        outFile.outputStream().use { output -> input.copyTo(output) }
+    }
+    return outFile.absolutePath
+}
