@@ -10,6 +10,8 @@ import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
+import java.io.FileOutputStream
+import java.io.IOException
 
 data class VmLaunchConfig(
     val vmId: String,
@@ -100,6 +102,22 @@ class QemuEngineManager(private val context: Context) {
         diskFile
     }
 
+           private fun materializeIsoToCache(vmId: String, isoUri: Uri?): File? {
+        if (isoUri == null) return null
+        return try {
+            val isoDir = File(context.cacheDir, "iso_mounts").apply { mkdirs() }
+            val outFile = File(isoDir, "${vmId}_boot.iso")
+            context.contentResolver.openInputStream(isoUri)?.use { input ->
+                FileOutputStream(outFile).use { output ->
+                    input.copyTo(output)
+                }
+            } ?: return null
+            if (outFile.exists() && outFile.length() > 0L) outFile else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     suspend fun startVm(config: VmLaunchConfig) = withContext(Dispatchers.IO) {
         if (_isRunning.value) return@withContext
 
@@ -108,17 +126,18 @@ class QemuEngineManager(private val context: Context) {
         } else {
             "libqemu-system-x86_64.so"
         }
+
         val qemuBin = findExtractedQemuBinary(config.useArm64Target) ?: File(nativeDir, binName)
         val diskFile = prepareVirtualDisk(config.vmId, config.diskGb)
+        val isoFile = materializeIsoToCache(config.vmId, config.isoUri)
 
-        if (!qemuBin.exists()) {
-            val previewCmd = buildPreviewCommand(config, diskFile.absolutePath)
+        if (!qemuBin.exists() || !qemuBin.canExecute()) {
+            _isRunning.value = false
             _engineLogs.value = buildString {
-                appendLine("تنبيه: ثنائيات QEMU ($binName) غير مدمجة في مجلد jniLibs/arm64-v8a ولا في qemu_packages بعد.")
-                appendLine("تم تجهيز القرص الافتراضي (${diskFile.name}) وبناء سطر التشغيل:")
-                append(previewCmd)
+                appendLine("Start failed: QEMU binary missing or not executable (${qemuBin.absolutePath})")
+                appendLine("Disk: ${diskFile.name} | ISO: ${isoFile?.name ?: "none"}")
+                append(buildPreviewCommand(config, diskFile.absolutePath))
             }
-            _isRunning.value = true
             return@withContext
         }
 
@@ -138,55 +157,57 @@ class QemuEngineManager(private val context: Context) {
             cmd.addAll(listOf("-M", "q35", "-cpu", "max"))
         }
 
-        // Attach ISO via File Descriptor from Android Storage Access Framework
-        config.isoUri?.let { uri ->
-            isoPfd = context.contentResolver.openFileDescriptor(uri, "r")
-            isoPfd?.fd?.let { fd ->
-                cmd.addAll(listOf("-cdrom", "/proc/self/fd/$fd", "-boot", "d"))
-            }
+        if (isoFile != null) {
+            cmd.addAll(listOf("-cdrom", isoFile.absolutePath, "-boot", "d"))
         }
 
-        // Attach UEFI/BIOS firmware if present inside extracted qemu_packages
-        findExtractedBios(config.useArm64Target)?.let { biosFile ->
-            cmd.addAll(listOf("-bios", biosFile.absolutePath))
-        }
+        _isRunning.value = true
+        _engineLogs.value = "Starting QEMU:\n${cmd.joinToString(" ")}"
 
         try {
-            val pb = ProcessBuilder(cmd)
-            pb.environment()["LD_LIBRARY_PATH"] = buildLdLibraryPath()
-            pb.redirectErrorStream(true)
-            activeProcess = pb.start()
-            _isRunning.value = true
-            _engineLogs.value = "تم تشغيل المحرك بنجاح على منفذ VNC 127.0.0.1:${5900 + config.vncPort}"
+            val process = ProcessBuilder(cmd)
+                .redirectErrorStream(true)
+                .start()
+            activeProcess = process
 
-            BufferedReader(InputStreamReader(activeProcess!!.inputStream)).use { reader ->
+            val logBuilder = StringBuilder(_engineLogs.value).append("\n")
+            BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
                 var line: String?
                 while (reader.readLine().also { line = it } != null) {
-                    _engineLogs.value = line ?: ""
+                    logBuilder.appendLine(line)
+                    _engineLogs.value = logBuilder.toString().takeLast(4000)
                 }
             }
+
+            val exitCode = process.waitFor()
+            _engineLogs.value = "${_engineLogs.value}\nQEMU exited with code: $exitCode"
+        } catch (e: IOException) {
+            _engineLogs.value = "${_engineLogs.value}\nExecution/permission error (IOException): ${e.message}"
         } catch (e: Exception) {
-            _engineLogs.value = "خطأ أثناء تشغيل QEMU: ${e.message}"
+            _engineLogs.value = "${_engineLogs.value}\nUnexpected error: ${e.message}"
         } finally {
-            stopVm()
+            try {
+                isoPfd?.close()
+            } catch (_: Exception) {
+            }
+            isoPfd = null
+            activeProcess = null
+            _isRunning.value = false
         }
     }
 
     fun stopVm() {
         try {
-            activeProcess?.destroy()
-            activeProcess = null
-            isoPfd?.close()
-            isoPfd = null
+            activeProcess?.destroyForcibly()
         } catch (_: Exception) {
-        } finally {
-            _isRunning.value = false
-            _engineLogs.value = "تم إيقاف الجلسة بأمان."
         }
-    }
-
-    private fun buildPreviewCommand(config: VmLaunchConfig, diskPath: String): String {
-        val arch = if (config.useArm64Target) "aarch64 -M virt -cpu cortex-a76" else "x86_64 -M q35"
-        return "qemu-system-$arch -m ${config.ramMb}M -smp ${config.cpuCores} -drive file=$diskPath -vnc 127.0.0.1:${5900 + config.vncPort}"
+        activeProcess = null
+        try {
+            isoPfd?.close()
+        } catch (_: Exception) {
+        }
+        isoPfd = null
+        _isRunning.value = false
     }
 }
+
