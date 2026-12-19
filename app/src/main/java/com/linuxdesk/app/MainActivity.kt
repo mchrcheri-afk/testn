@@ -185,7 +185,7 @@ fun LinuxDeskApp() {
         when (currentScreen) {
             AppScreen.DASHBOARD -> DashboardScreen(
                 vms = vmList,
-                qemuInstalled = engineManager.isQemuBinaryInstalled(),
+                qemuInstalled = engineManager.isQemuBinaryInstalled() || isQemuEngineReady(context),
                 onAddVmClick = { currentScreen = AppScreen.WIZARD },
                 onStartVmClick = { vm ->
                     activeVm = vm
