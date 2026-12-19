@@ -260,29 +260,33 @@ fun DashboardScreen(
     val scope = rememberCoroutineScope()
     var editingVm by remember { mutableStateOf<LinuxVm?>(null) }
     var confirmClearAll by remember { mutableStateOf(false) }
-val qemuPicker = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.OpenDocument()
-) { uri: Uri? ->
-    if (uri != null) {
-                    scope.launch(Dispatchers.IO) {
+    val qemuPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    )
+    { uri: Uri? ->
+        if (uri != null) {
+            scope.launch(Dispatchers.IO) {
                 val result = runCatching {
                     val copiedPath = copyQemuPackageToInternal(context, uri)
                     val archiveFile = File(copiedPath)
                     val pkgDir = File(context.filesDir, "qemu_packages").apply { mkdirs() }
-                    if (archiveFile.name.endsWith(".tar.gz", ignoreCase = true) || archiveFile.name.endsWith(".tgz", ignoreCase = true)) {
+                    if (
+                        archiveFile.name.endsWith(".tar.gz", ignoreCase = true) ||
+                        archiveFile.name.endsWith(".tgz", ignoreCase = true)
+                    ) {
                         extractTarGz(archiveFile, pkgDir)
                     }
                     applyQemuPermissions(context)
                     val ready = isQemuEngineReady(context)
                     if (ready) "QEMU extracted successfully" else "Copied, QEMU binary not found"
-
                 }.getOrElse { "Import failed: ${it.message}" }
                 withContext(Dispatchers.Main) {
                     Toast.makeText(context, result, Toast.LENGTH_LONG).show()
                 }
             }
-
         }
+    }
+
     }
 }
 
