@@ -273,7 +273,7 @@ val qemuPicker = rememberLauncherForActivityResult(
         drawerState = drawerState,
         drawerContent = {
             ModalDrawerSheet(
-                drawerContainerColor = Color(0xFF12141D),
+                drawerContainerColor = Color(0xFF131314),
                 drawerContentColor = TextPrimary
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
@@ -295,21 +295,32 @@ val qemuPicker = rememberLauncherForActivityResult(
                             onAddVmClick()
                         }
                     )
+        NavigationDrawerItem(
+            icon = { Icon(Icons.Default.Archive, contentDescription = null) },
+            label = { Text("Import QEMU") },
+            selected = false,
+            onClick = {
+                scope.launch { drawerState.close() }
+                qemuPicker.launch(arrayOf("*/*"))
+            }
+        )
 
                     Spacer(Modifier.height(8.dp))
                     HorizontalDivider(color = BorderGlass)
                     Spacer(Modifier.height(8.dp))
 
-                    NavigationDrawerItem(
-                        icon = { Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = DangerRed) },
-                        label = { Text("إزالة جميع الأنظمة", color = DangerRed) },
-                        selected = false,
-                        enabled = vms.isNotEmpty(),
-                        onClick = {
-                            scope.launch { drawerState.close() }
-                            confirmClearAll = true
-                        }
-                    )
+                            NavigationDrawerItem(
+            icon = { Icon(Icons.Default.DeleteSweep, contentDescription = null) },
+            label = { Text("Delete all VMs", color = DangerRed) },
+            selected = false,
+            onClick = {
+                if (vms.isNotEmpty()) {
+                    scope.launch { drawerState.close() }
+                    confirmClearAll = true
+                }
+            }
+        )
+
                 }
             }
         }
@@ -329,7 +340,7 @@ val qemuPicker = rememberLauncherForActivityResult(
                             modifier = Modifier
                                 .size(38.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(Brush.linearGradient(listOf(AccentPurple, AccentPurpleLight))),
+                                .background(Color(0xFF1E1F20)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -345,13 +356,13 @@ val qemuPicker = rememberLauncherForActivityResult(
 
                     Surface(
                         shape = RoundedCornerShape(20.dp),
-                        color = AccentPurple.copy(alpha = 0.2f),
-                        border = BorderStroke(1.dp, AccentPurpleLight)
+                        color = Color(0xFF1E1F20),
+                        border = BorderStroke(1.dp, BorderGlass)
                     ) {
                         Text(
                             "PRO",
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                            color = AccentPurpleLight,
+                            color = TextPrimary,
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp
                         )
