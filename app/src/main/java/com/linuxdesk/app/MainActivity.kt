@@ -53,15 +53,15 @@ import android.widget.Toast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private val BgDark = Color(0xFF0D0E12)
-private val CardGlass = Color(0xFF171923).copy(alpha = 0.90f)
-private val BorderGlass = Color(0xFF2D3142)
-private val AccentPurple = Color(0xFF7C3AED)
-private val AccentPurpleLight = Color(0xFFA855F7)
-private val TextPrimary = Color(0xFFF3F4F6)
-private val TextSecondary = Color(0xFF9CA3AF)
-private val SafeGreen = Color(0xFF10B981)
-private val DangerRed = Color(0xFFEF4444)
+private val BgDark = Color(0xFF000000)
+private val CardGlass = Color(0xFF111111).copy(alpha = 0.92f)
+private val BorderGlass = Color(0xFF2E2E2E)
+private val AccentPurple = Color(0xFFFFFFFF)
+private val AccentPurpleLight = Color(0xFFE5E5E5)
+private val TextPrimary = Color(0xFFFFFFFF)
+private val TextSecondary = Color(0xFFB3B3B3)
+private val SafeGreen = Color(0xFFFFFFFF)
+private val DangerRed = Color(0xFFD4D4D4)
 
 data class LinuxVm(
     val id: String,
