@@ -136,7 +136,6 @@ class QemuEngineManager(private val context: Context) {
             _engineLogs.value = buildString {
                 appendLine("Start failed: QEMU binary missing or not executable (${qemuBin.absolutePath})")
                 appendLine("Disk: ${diskFile.name} | ISO: ${isoFile?.name ?: "none"}")
-                append(buildPreviewCommand(config, diskFile.absolutePath))
             }
             return@withContext
         }
