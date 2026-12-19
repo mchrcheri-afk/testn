@@ -264,12 +264,24 @@ val qemuPicker = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.OpenDocument()
 ) { uri: Uri? ->
     if (uri != null) {
-        scope.launch(Dispatchers.IO) {
-            val result = runCatching { copyQemuPackageToInternal(context, uri) }
-                .getOrElse { "Copy failed: ${it.message}" }
-            withContext(Dispatchers.Main) {
-                Toast.makeText(context, result, Toast.LENGTH_LONG).show()
+                    scope.launch(Dispatchers.IO) {
+                val result = runCatching {
+                    val copiedPath = copyQemuPackageToInternal(context, uri)
+                    val archiveFile = File(copiedPath)
+                    val pkgDir = File(context.filesDir, "qemu_packages").apply { mkdirs() }
+                    if (archiveFile.name.endsWith(".tar.gz", ignoreCase = true) || archiveFile.name.endsWith(".tgz", ignoreCase = true)) {
+                        extractTarGz(archiveFile, pkgDir)
+                    }
+                    applyQemuPermissions(context)
+                    val ready = isQemuEngineReady(context)
+                    if (ready) "QEMU extracted successfully" else "Copied, QEMU binary not found"
+
+                }.getOrElse { "Import failed: ${it.message}" }
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, result, Toast.LENGTH_LONG).show()
+                }
             }
+
         }
     }
 }
@@ -1079,17 +1091,22 @@ private fun copyQemuPackageToInternal(context: Context, uri: Uri): String {
     }
     return outFile.absolutePath
 }
-fun isQemuEngineReady(context: Context): Boolean {
+    fun isQemuEngineReady(context: Context): Boolean {
     val baseDir = File(context.filesDir, "qemu_packages")
     if (!baseDir.exists()) return false
-    return baseDir.walkTopDown().any { it.isFile && it.name == "qemu-system-aarch64" }
+    return baseDir.walkTopDown().any {
+        it.isFile && (it.name == "qemu-system-aarch64" || it.name == "libqemu-system-aarch64.so")
+    }
 }
-
 fun applyQemuPermissions(context: Context) {
     val baseDir = File(context.filesDir, "qemu_packages")
     if (!baseDir.exists()) return
     baseDir.walkTopDown().forEach { file ->
-        if (file.isFile && (file.parentFile?.name == "bin" || file.name.startsWith("qemu-"))) {
+        if (file.isFile && (
+            file.parentFile?.name == "bin" ||
+            file.name.startsWith("qemu-") ||
+            file.name.contains("qemu-system")
+        )) {
             file.setReadable(true, false)
             file.setExecutable(true, false)
             try {
@@ -1099,7 +1116,6 @@ fun applyQemuPermissions(context: Context) {
         }
     }
 }
-
 suspend fun extractTarGz(archiveFile: File, destDir: File) = withContext(Dispatchers.IO) {
     val canonicalDest = destDir.canonicalFile
     GZIPInputStream(BufferedInputStream(FileInputStream(archiveFile))).use { gzipIn ->
