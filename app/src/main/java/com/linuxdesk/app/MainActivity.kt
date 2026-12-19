@@ -262,8 +262,7 @@ fun DashboardScreen(
     var confirmClearAll by remember { mutableStateOf(false) }
     val qemuPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
-    )
-    { uri: Uri? ->
+    ) { uri: Uri? ->
         if (uri != null) {
             scope.launch(Dispatchers.IO) {
                 val result = runCatching {
@@ -287,9 +286,6 @@ fun DashboardScreen(
         }
     }
 
-    }
-}
-
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
@@ -299,17 +295,17 @@ fun DashboardScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text("إعدادات LinuxDesk", fontSize = 20.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        if (qemuInstalled) "محرك QEMU مدمج (ARM64)" else "وضع الواجهة (بانتظار QEMU)",
+                        if (qemuInstalled) "QEMU (ARM64) engine ready" else "Waiting for QEMU (UI mode)",
                         fontSize = 12.sp,
                         color = if (qemuInstalled) SafeGreen else AccentPurpleLight
                     )
-                    Spacer(Modifier.height(20.dp))
+                    Spacer(modifier = Modifier.height(20.dp))
 
                     NavigationDrawerItem(
                         icon = { Icon(Icons.Default.AddCircleOutline, contentDescription = null) },
-                        label = { Text("إضافة نظام جديد (ISO)") },
+                        label = { Text("Add VM (ISO)") },
                         selected = false,
                         onClick = {
                             scope.launch { drawerState.close() }
