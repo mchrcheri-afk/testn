@@ -69,11 +69,12 @@ class QemuEngineManager(private val context: Context) {
         val diskFile = prepareVirtualDisk(config.vmId, config.diskGb)
 
         if (!qemuBin.exists()) {
-            _engineLogs.value = "تنبيه: ثنائيات QEMU ($binName) غير مدمجة في مجلد jniLibs/arm64-v8a بعد.
-" +
-                    "تم تجهيز القرص الافتراضي (${diskFile.name}) وبناء سطر التشغيل:
-" +
-                    buildPreviewCommand(config, diskFile.absolutePath)
+            val previewCmd = buildPreviewCommand(config, diskFile.absolutePath)
+            _engineLogs.value = buildString {
+                appendLine("تنبيه: ثنائيات QEMU ($binName) غير مدمجة في مجلد jniLibs/arm64-v8a بعد.")
+                appendLine("تم تجهيز القرص الافتراضي (${diskFile.name}) وبناء سطر التشغيل:")
+                append(previewCmd)
+            }
             _isRunning.value = true
             return@withContext
         }
