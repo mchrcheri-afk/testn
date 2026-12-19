@@ -1,0 +1,143 @@
+package com.linuxdesk.app.core
+
+import android.content.Context
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
+
+data class VmLaunchConfig(
+    val vmId: String,
+    val name: String,
+    val isoUri: Uri?,
+    val ramMb: Int,
+    val cpuCores: Int,
+    val diskGb: Int,
+    val useArm64Target: Boolean = true,
+    val enableVirgl: Boolean = true,
+    val vncPort: Int = 1 // 5900 + 1 = 5901
+)
+
+class QemuEngineManager(private val context: Context) {
+
+    private var activeProcess: Process? = null
+    private var isoPfd: ParcelFileDescriptor? = null
+
+    private val _engineLogs = MutableStateFlow("جاهز لتهيئة بيئة المحاكاة...")
+    val engineLogs: StateFlow<String> = _engineLogs
+
+    private val _isRunning = MutableStateFlow(false)
+    val isRunning: StateFlow<Boolean> = _isRunning
+
+    private val nativeDir: File
+        get() = File(context.applicationInfo.nativeLibraryDir)
+
+    private val vmStorageDir: File
+        get() = File(context.filesDir, "vms").apply { mkdirs() }
+
+    fun isQemuBinaryInstalled(useArm64: Boolean = true): Boolean {
+        val binName = if (useArm64) "libqemu-system-aarch64.so" else "libqemu-system-x86_64.so"
+        val binFile = File(nativeDir, binName)
+        return binFile.exists() && binFile.canExecute()
+    }
+
+    suspend fun prepareVirtualDisk(vmId: String, diskGb: Int): File = withContext(Dispatchers.IO) {
+        val diskFile = File(vmStorageDir, "${vmId}_disk.qcow2")
+        if (!diskFile.exists()) {
+            val qemuImg = File(nativeDir, "libqemu-img.so")
+            if (qemuImg.exists()) {
+                val cmd = listOf(qemuImg.absolutePath, "create", "-f", "qcow2", diskFile.absolutePath, "${diskGb}G")
+                ProcessBuilder(cmd).redirectErrorStream(true).start().waitFor()
+            } else {
+                // Create placeholder metadata file until native binaries are bundled
+                diskFile.writeText("QCOW2_PLACEHOLDER_${diskGb}G")
+            }
+        }
+        diskFile
+    }
+
+    suspend fun startVm(config: VmLaunchConfig) = withContext(Dispatchers.IO) {
+        if (_isRunning.value) return@withContext
+
+        val binName = if (config.useArm64Target) "libqemu-system-aarch64.so" else "libqemu-system-x86_64.so"
+        val qemuBin = File(nativeDir, binName)
+        val diskFile = prepareVirtualDisk(config.vmId, config.diskGb)
+
+        if (!qemuBin.exists()) {
+            _engineLogs.value = "تنبيه: ثنائيات QEMU ($binName) غير مدمجة في مجلد jniLibs/arm64-v8a بعد.
+" +
+                    "تم تجهيز القرص الافتراضي (${diskFile.name}) وبناء سطر التشغيل:
+" +
+                    buildPreviewCommand(config, diskFile.absolutePath)
+            _isRunning.value = true
+            return@withContext
+        }
+
+        val cmd = mutableListOf(
+            qemuBin.absolutePath,
+            "-m", "${config.ramMb}M",
+            "-smp", "${config.cpuCores}",
+            "-drive", "file=${diskFile.absolutePath},if=virtio,format=qcow2",
+            "-vnc", "127.0.0.1:${config.vncPort}",
+            "-netdev", "user,id=net0",
+            "-device", "virtio-net-pci,netdev=net0"
+        )
+
+        if (config.useArm64Target) {
+            cmd.addAll(listOf("-M", "virt", "-cpu", "cortex-a76"))
+        } else {
+            cmd.addAll(listOf("-M", "q35", "-cpu", "max"))
+        }
+
+        // Attach ISO via File Descriptor from Android Storage Access Framework
+        config.isoUri?.let { uri ->
+            isoPfd = context.contentResolver.openFileDescriptor(uri, "r")
+            isoPfd?.fd?.let { fd ->
+                cmd.addAll(listOf("-cdrom", "/proc/self/fd/$fd", "-boot", "d"))
+            }
+        }
+
+        try {
+            val pb = ProcessBuilder(cmd)
+            pb.environment()["LD_LIBRARY_PATH"] = nativeDir.absolutePath
+            pb.redirectErrorStream(true)
+            activeProcess = pb.start()
+            _isRunning.value = true
+            _engineLogs.value = "تم تشغيل المحرك بنجاح على منفذ VNC 127.0.0.1:${5900 + config.vncPort}"
+
+            BufferedReader(InputStreamReader(activeProcess!!.inputStream)).use { reader ->
+                var line: String?
+                while (reader.readLine().also { line = it } != null) {
+                    _engineLogs.value = line ?: ""
+                }
+            }
+        } catch (e: Exception) {
+            _engineLogs.value = "خطأ أثناء تشغيل QEMU: ${e.message}"
+        } finally {
+            stopVm()
+        }
+    }
+
+    fun stopVm() {
+        try {
+            activeProcess?.destroy()
+            activeProcess = null
+            isoPfd?.close()
+            isoPfd = null
+        } catch (_: Exception) {
+        } finally {
+            _isRunning.value = false
+            _engineLogs.value = "تم إيقاف الجلسة بأمان."
+        }
+    }
+
+    private fun buildPreviewCommand(config: VmLaunchConfig, diskPath: String): String {
+        val arch = if (config.useArm64Target) "aarch64 -M virt -cpu cortex-a76" else "x86_64 -M q35"
+        return "qemu-system-$arch -m ${config.ramMb}M -smp ${config.cpuCores} -drive file=$diskPath -vnc 127.0.0.1:${5900 + config.vncPort}"
+    }
+}
