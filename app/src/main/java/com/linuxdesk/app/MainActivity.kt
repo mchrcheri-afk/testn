@@ -252,6 +252,19 @@ fun DashboardScreen(
     val scope = rememberCoroutineScope()
     var editingVm by remember { mutableStateOf<LinuxVm?>(null) }
     var confirmClearAll by remember { mutableStateOf(false) }
+val qemuPicker = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocument()
+) { uri: Uri? ->
+    if (uri != null) {
+        scope.launch(Dispatchers.IO) {
+            val result = runCatching { copyQemuPackageToInternal(context, uri) }
+                .getOrElse { "Copy failed: ${it.message}" }
+            withContext(Dispatchers.Main) {
+                Toast.makeText(context, result, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+}
 
     ModalNavigationDrawer(
         drawerState = drawerState,
