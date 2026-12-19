@@ -36,6 +36,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -43,17 +44,21 @@ import com.linuxdesk.app.core.LinuxVmService
 import com.linuxdesk.app.core.QemuEngineManager
 import com.linuxdesk.app.core.VmLaunchConfig
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 
 private val BgDark = Color(0xFF0D0E12)
-private val CardGlass = Color(0xFF171923).copy(alpha = 0.88f)
+private val CardGlass = Color(0xFF171923).copy(alpha = 0.90f)
 private val BorderGlass = Color(0xFF2D3142)
 private val AccentPurple = Color(0xFF7C3AED)
 private val AccentPurpleLight = Color(0xFFA855F7)
 private val TextPrimary = Color(0xFFF3F4F6)
 private val TextSecondary = Color(0xFF9CA3AF)
 private val SafeGreen = Color(0xFF10B981)
+private val DangerRed = Color(0xFFEF4444)
 
 data class LinuxVm(
     val id: String,
@@ -65,7 +70,36 @@ data class LinuxVm(
     val isoName: String,
     val isoUri: Uri? = null,
     val status: String
-)
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        put("name", name)
+        put("distroTag", distroTag)
+        put("ramGb", ramGb)
+        put("cpuCores", cpuCores)
+        put("diskGb", diskGb)
+        put("isoName", isoName)
+        put("isoUri", isoUri?.toString() ?: "")
+        put("status", status)
+    }
+
+    companion object {
+        fun fromJson(obj: JSONObject): LinuxVm {
+            val uriStr = obj.optString("isoUri", "")
+            return LinuxVm(
+                id = obj.optString("id"),
+                name = obj.optString("name", "Linux VM"),
+                distroTag = obj.optString("distroTag", "Linux"),
+                ramGb = obj.optInt("ramGb", 4),
+                cpuCores = obj.optInt("cpuCores", 4),
+                diskGb = obj.optInt("diskGb", 30),
+                isoName = obj.optString("isoName", "linux.iso"),
+                isoUri = if (uriStr.isNotBlank()) Uri.parse(uriStr) else null,
+                status = obj.optString("status", "جاهز")
+            )
+        }
+    }
+}
 
 enum class AppScreen { DASHBOARD, WIZARD, WORKSPACE }
 
@@ -90,6 +124,38 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun loadSavedVms(context: Context): List<LinuxVm> {
+    val prefs = context.getSharedPreferences("linuxdesk_vms", Context.MODE_PRIVATE)
+    val raw = prefs.getString("vms_json", null) ?: return emptyList()
+    return try {
+        val arr = JSONArray(raw)
+        buildList {
+            for (i in 0 until arr.length()) {
+                add(LinuxVm.fromJson(arr.getJSONObject(i)))
+            }
+        }
+    } catch (_: Exception) {
+        emptyList()
+    }
+}
+
+private fun saveVms(context: Context, vms: List<LinuxVm>) {
+    val arr = JSONArray().apply {
+        vms.forEach { put(it.toJson()) }
+    }
+    context.getSharedPreferences("linuxdesk_vms", Context.MODE_PRIVATE)
+        .edit()
+        .putString("vms_json", arr.toString())
+        .apply()
+}
+
+private fun deleteVmDiskIfExists(context: Context, vmId: String) {
+    val diskFile = File(File(context.filesDir, "vms"), "${vmId}_disk.qcow2")
+    if (diskFile.exists()) {
+        diskFile.delete()
+    }
+}
+
 @Composable
 fun LinuxDeskApp() {
     val context = LocalContext.current
@@ -98,28 +164,13 @@ fun LinuxDeskApp() {
     var activeVm by remember { mutableStateOf<LinuxVm?>(null) }
 
     val vmList = remember {
-        mutableStateListOf(
-            LinuxVm(
-                id = "ubuntu_default",
-                name = "Ubuntu 24.04 Desktop",
-                distroTag = "Ubuntu",
-                ramGb = 6,
-                cpuCores = 4,
-                diskGb = 30,
-                isoName = "ubuntu-24.04-desktop-arm64.iso",
-                status = "جاهز للتشغيل"
-            ),
-            LinuxVm(
-                id = "kali_default",
-                name = "Kali Linux ARM64",
-                distroTag = "Kali",
-                ramGb = 4,
-                cpuCores = 4,
-                diskGb = 20,
-                isoName = "kali-linux-2026-arm64.iso",
-                status = "حالة محفوظة"
-            )
-        )
+        mutableStateListOf<LinuxVm>().apply {
+            addAll(loadSavedVms(context))
+        }
+    }
+
+    fun syncAndSave() {
+        saveVms(context, vmList)
     }
 
     Surface(modifier = Modifier.fillMaxSize(), color = BgDark) {
@@ -131,28 +182,56 @@ fun LinuxDeskApp() {
                 onStartVmClick = { vm ->
                     activeVm = vm
                     currentScreen = AppScreen.WORKSPACE
+                },
+                onUpdateVm = { updated ->
+                    val idx = vmList.indexOfFirst { it.id == updated.id }
+                    if (idx >= 0) {
+                        vmList[idx] = updated
+                        syncAndSave()
+                    }
+                },
+                onDeleteVm = { target ->
+                    vmList.removeAll { it.id == target.id }
+                    deleteVmDiskIfExists(context, target.id)
+                    syncAndSave()
+                },
+                onClearAllVms = {
+                    vmList.forEach { deleteVmDiskIfExists(context, it.id) }
+                    vmList.clear()
+                    syncAndSave()
                 }
             )
+
             AppScreen.WIZARD -> CreateVmWizardScreen(
                 onBack = { currentScreen = AppScreen.DASHBOARD },
                 onCreateAndLaunch = { newVm ->
                     vmList.add(0, newVm)
+                    syncAndSave()
                     activeVm = newVm
                     currentScreen = AppScreen.WORKSPACE
                 }
             )
-            AppScreen.WORKSPACE -> WorkspaceScreen(
-                vm = activeVm ?: vmList.first(),
-                engineManager = engineManager,
-                onExit = {
-                    engineManager.stopVm()
-                    val stopIntent = Intent(context, LinuxVmService::class.java).apply {
-                        action = LinuxVmService.ACTION_STOP
-                    }
-                    context.startService(stopIntent)
+
+            AppScreen.WORKSPACE -> {
+                val targetVm = activeVm
+                if (targetVm == null) {
                     currentScreen = AppScreen.DASHBOARD
+                } else {
+                    WorkspaceScreen(
+                        vm = targetVm,
+                        engineManager = engineManager,
+                        onExit = {
+                            engineManager.stopVm()
+                            val stopIntent = Intent(context, LinuxVmService::class.java).apply {
+                                action = LinuxVmService.ACTION_STOP
+                            }
+                            context.startService(stopIntent)
+                            activeVm = null
+                            currentScreen = AppScreen.DASHBOARD
+                        }
+                    )
                 }
-            )
+            }
         }
     }
 }
@@ -162,128 +241,312 @@ fun DashboardScreen(
     vms: List<LinuxVm>,
     qemuInstalled: Boolean,
     onAddVmClick: () -> Unit,
-    onStartVmClick: (LinuxVm) -> Unit
+    onStartVmClick: (LinuxVm) -> Unit,
+    onUpdateVm: (LinuxVm) -> Unit,
+    onDeleteVm: (LinuxVm) -> Unit,
+    onClearAllVms: () -> Unit
 ) {
     val context = LocalContext.current
     val specs = remember { getDeviceSpecs(context) }
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    var editingVm by remember { mutableStateOf<LinuxVm?>(null) }
+    var confirmClearAll by remember { mutableStateOf(false) }
 
-    Box(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            ModalDrawerSheet(
+                drawerContainerColor = Color(0xFF12141D),
+                drawerContentColor = TextPrimary
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Brush.linearGradient(listOf(AccentPurple, AccentPurpleLight))),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            painter = painterResource(id = R.drawable.ic_linuxdesk_logo),
-                            contentDescription = null,
-                            tint = Color.Unspecified,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Text("LinuxDesk", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = AccentPurple.copy(alpha = 0.2f),
-                    border = BorderStroke(1.dp, AccentPurpleLight)
-                ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text("إعدادات LinuxDesk", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(4.dp))
                     Text(
-                        "PRO",
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                        color = AccentPurpleLight,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp
+                        if (qemuInstalled) "محرك QEMU مدمج (ARM64)" else "وضع الواجهة (بانتظار QEMU)",
+                        fontSize = 12.sp,
+                        color = if (qemuInstalled) SafeGreen else AccentPurpleLight
+                    )
+                    Spacer(Modifier.height(20.dp))
+
+                    NavigationDrawerItem(
+                        icon = { Icon(Icons.Default.AddCircleOutline, contentDescription = null) },
+                        label = { Text("إضافة نظام جديد (ISO)") },
+                        selected = false,
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            onAddVmClick()
+                        }
+                    )
+
+                    Spacer(Modifier.height(8.dp))
+                    HorizontalDivider(color = BorderGlass)
+                    Spacer(Modifier.height(8.dp))
+
+                    NavigationDrawerItem(
+                        icon = { Icon(Icons.Default.DeleteSweep, contentDescription = null, tint = DangerRed) },
+                        label = { Text("إزالة جميع الأنظمة", color = DangerRed) },
+                        selected = false,
+                        enabled = vms.isNotEmpty(),
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            confirmClearAll = true
+                        }
                     )
                 }
             }
+        }
+    ) {
+        Box(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                            Icon(Icons.Default.Menu, contentDescription = "القائمة", tint = TextPrimary)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Brush.linearGradient(listOf(AccentPurple, AccentPurpleLight))),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_linuxdesk_logo),
+                                contentDescription = null,
+                                tint = Color.Unspecified,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text("LinuxDesk", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                    }
 
-            Spacer(Modifier.height(12.dp))
-
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = CardGlass),
-                border = BorderStroke(1.dp, BorderGlass)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("موارد الهاتف الحية", color = TextSecondary, fontSize = 13.sp)
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = AccentPurple.copy(alpha = 0.2f),
+                        border = BorderStroke(1.dp, AccentPurpleLight)
+                    ) {
                         Text(
-                            if (qemuInstalled) "محرك QEMU مدمج" else "وضع الواجهة (بانتظار QEMU)",
-                            color = if (qemuInstalled) SafeGreen else AccentPurpleLight,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
+                            "PRO",
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                            color = AccentPurpleLight,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
                         )
                     }
-                    Spacer(Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = CardGlass),
+                    border = BorderStroke(1.dp, BorderGlass)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("موارد الهاتف الحية", color = TextSecondary, fontSize = 13.sp)
+                            Text(
+                                if (qemuInstalled) "محرك QEMU مدمج" else "وضع الواجهة (بانتظار QEMU)",
+                                color = if (qemuInstalled) SafeGreen else AccentPurpleLight,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            SpecBadge("المعمارية", specs.abi)
+                            SpecBadge("الرام المتاح / الكلي", "${specs.availRamGb} / ${specs.totalRamGb} GB")
+                            SpecBadge("المساحة الحرة", "${specs.freeStorageGb} GB")
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(20.dp))
+                Text(
+                    "الأنظمة المثبّتة (${vms.size})",
+                    color = TextPrimary,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(Modifier.height(10.dp))
+
+                if (vms.isEmpty()) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = CardGlass),
+                        border = BorderStroke(1.dp, BorderGlass)
                     ) {
-                        SpecBadge("المعمارية", specs.abi)
-                        SpecBadge("الرام المتاح", "${specs.availRamGb} / ${specs.totalRamGb} GB")
-                        SpecBadge("المساحة الحرة", "${specs.freeStorageGb} GB")
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(Icons.Default.Computer, contentDescription = null, tint = AccentPurpleLight, modifier = Modifier.size(44.dp))
+                            Spacer(Modifier.height(10.dp))
+                            Text("لا توجد أنظمة مضافة بعد", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                            Spacer(Modifier.height(4.dp))
+                            Text("افتح القائمة الجانبية لإضافة نظام ISO وتخصيص الموارد.", fontSize = 13.sp, color = TextSecondary)
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(bottom = 24.dp)
+                    ) {
+                        items(vms, key = { it.id }) { vm ->
+                            VmItemCard(
+                                vm = vm,
+                                onStartClick = { onStartVmClick(vm) },
+                                onSettingsClick = { editingVm = vm }
+                            )
+                        }
                     }
                 }
             }
-
-            Spacer(Modifier.height(20.dp))
-            Text(
-                "الأنظمة المثبّتة (${vms.size})",
-                color = TextPrimary,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            Spacer(Modifier.height(10.dp))
-
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(bottom = 80.dp)
-            ) {
-                items(vms) { vm ->
-                    VmItemCard(vm = vm, onStartClick = { onStartVmClick(vm) })
-                }
-            }
-        }
-
-        Button(
-            onClick = onAddVmClick,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(54.dp),
-            shape = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = AccentPurple)
-        ) {
-            Icon(Icons.Default.Add, contentDescription = null, tint = Color.White)
-            Spacer(Modifier.width(8.dp))
-            Text("إضافة نظام جديد (ISO)", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
         }
     }
+
+    editingVm?.let { target ->
+        VmSettingsDialog(
+            vm = target,
+            onDismiss = { editingVm = null },
+            onSave = { updated ->
+                onUpdateVm(updated)
+                editingVm = null
+            },
+            onDelete = {
+                onDeleteVm(target)
+                editingVm = null
+            }
+        )
+    }
+
+    if (confirmClearAll) {
+        AlertDialog(
+            onDismissRequest = { confirmClearAll = false },
+            containerColor = Color(0xFF171923),
+            title = { Text("إزالة جميع الأنظمة؟", color = TextPrimary) },
+            text = { Text("سيتم حذف جميع الأنظمة المحفوظة وأقراصها الافتراضية من التطبيق.", color = TextSecondary) },
+            confirmButton = {
+                TextButton(onClick = {
+                    onClearAllVms()
+                    confirmClearAll = false
+                }) {
+                    Text("إزالة الكل", color = DangerRed)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearAll = false }) {
+                    Text("إلغاء", color = TextSecondary)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+fun VmSettingsDialog(
+    vm: LinuxVm,
+    onDismiss: () -> Unit,
+    onSave: (LinuxVm) -> Unit,
+    onDelete: () -> Unit
+) {
+    var name by remember(vm.id) { mutableStateOf(vm.name) }
+    var ramGb by remember(vm.id) { mutableFloatStateOf(vm.ramGb.toFloat()) }
+    var cpuCores by remember(vm.id) { mutableIntStateOf(vm.cpuCores) }
+    var diskGb by remember(vm.id) { mutableIntStateOf(vm.diskGb) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF171923),
+        title = { Text("إعدادات النظام", color = TextPrimary, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    singleLine = true,
+                    label = { Text("اسم النظام") }
+                )
+                Text("الرام: ${ramGb.roundToInt()} GB", color = AccentPurpleLight, fontSize = 13.sp)
+                Slider(
+                    value = ramGb,
+                    onValueChange = { ramGb = it },
+                    valueRange = 2f..8f,
+                    steps = 5
+                )
+                Text("أنوية المعالج", color = TextSecondary, fontSize = 12.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(2, 4, 6).forEach { c ->
+                        FilterChip(selected = cpuCores == c, onClick = { cpuCores = c }, label = { Text("$c") })
+                    }
+                }
+                Text("الذاكرة الداخلية الافتراضية", color = TextSecondary, fontSize = 12.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(15, 30, 64).forEach { d ->
+                        FilterChip(selected = diskGb == d, onClick =  { diskGb = d }, label = { Text("$d GB") })
+                    }
+                }
+                TextButton(onClick = onDelete) {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = DangerRed)
+                    Spacer(Modifier.width(6.dp))
+                    Text("إزالة هذا النظام", color = DangerRed)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(
+                        vm.copy(
+                            name = name.trim().ifEmpty { vm.name },
+                            ramGb = ramGb.roundToInt(),
+                            cpuCores = cpuCores,
+                            diskGb = diskGb
+                        )
+                    )
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = AccentPurple)
+            ) {
+                Text("حفظ")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("إلغاء", color = TextSecondary)
+            }
+        }
+    )
 }
 
 @Composable
 fun SpecBadge(label: String, value: String) {
     Column {
         Text(label, fontSize = 11.sp, color = TextSecondary)
-        Text(value, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Text(value, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+        }
     }
 }
 
 @Composable
-fun VmItemCard(vm: LinuxVm, onStartClick: () -> Unit) {
+fun VmItemCard(
+    vm: LinuxVm,
+    onStartClick: () -> Unit,
+    onSettingsClick: () -> Unit
+) {
     val distroIcon = when {
         vm.distroTag.contains("Ubuntu", ignoreCase = true) -> R.drawable.ic_distro_ubuntu
         vm.distroTag.contains("Kali", ignoreCase = true) -> R.drawable.ic_distro_kali
@@ -302,7 +565,7 @@ fun VmItemCard(vm: LinuxVm, onStartClick: () -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     Icon(
                         painter = painterResource(id = distroIcon),
                         contentDescription = null,
@@ -310,8 +573,16 @@ fun VmItemCard(vm: LinuxVm, onStartClick: () -> Unit) {
                         modifier = Modifier.size(34.dp)
                     )
                     Spacer(Modifier.width(10.dp))
-                    Text(vm.name, fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
+                    Text(
+                        vm.name,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
+                Spacer(Modifier.width(8.dp))
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = Color(0xFF1F2433)
@@ -320,17 +591,21 @@ fun VmItemCard(vm: LinuxVm, onStartClick: () -> Unit) {
                         vm.status,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                         fontSize = 12.sp,
-                        color = TextSecondary
+                        color = TextSecondary,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
 
             Spacer(Modifier.height(8.dp))
-            Text(
-                "الرام: ${vm.ramGb} GB  •  الأنوية: ${vm.cpuCores}  •  القرص: ${vm.diskGb} GB",
-                fontSize = 13.sp,
-                color = TextSecondary
-            )
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Text(
+                    "RAM: ${vm.ramGb} GB  •  CPU: ${vm.cpuCores} cores  •  Disk: ${vm.diskGb} GB",
+                    fontSize = 13.sp,
+                    color = TextSecondary
+                )
+            }
 
             Spacer(Modifier.height(14.dp))
             Row(
@@ -349,12 +624,12 @@ fun VmItemCard(vm: LinuxVm, onStartClick: () -> Unit) {
                 }
 
                 OutlinedButton(
-                    onClick = { },
+                    onClick = onSettingsClick,
                     modifier = Modifier.height(44.dp),
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.dp, BorderGlass)
                 ) {
-                    Icon(Icons.Default.Settings, contentDescription = null, tint = TextSecondary)
+                    Icon(Icons.Default.Settings, contentDescription = "إعدادات النظام", tint = TextSecondary)
                 }
             }
         }
@@ -696,14 +971,14 @@ fun WorkspaceScreen(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFFEF4444).copy(alpha = 0.2f))
+                        .background(DangerRed.copy(alpha = 0.2f))
                 ) {
-                    Icon(Icons.Default.PowerSettingsNew, contentDescription = "إغلاق", tint = Color(0xFFEF4444))
+                    Icon(Icons.Default.PowerSettingsNew, contentDescription = "إغلاق", tint = DangerRed)
                 }
             }
         }
 
-        if (showShortcutBar) {
+                if (showShortcutBar) {
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
