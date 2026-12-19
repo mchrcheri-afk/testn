@@ -52,6 +52,11 @@ import kotlin.math.roundToInt
 import android.widget.Toast
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.util.zip.GZIPInputStream
 
 private val BgDark = Color(0xFF000000)
 private val CardGlass = Color(0xFF111111).copy(alpha = 0.92f)
@@ -1073,4 +1078,108 @@ private fun copyQemuPackageToInternal(context: Context, uri: Uri): String {
         outFile.outputStream().use { output -> input.copyTo(output) }
     }
     return outFile.absolutePath
+}
+fun isQemuEngineReady(context: Context): Boolean {
+    val baseDir = File(context.filesDir, "qemu_packages")
+    if (!baseDir.exists()) return false
+    return baseDir.walkTopDown().any { it.isFile && it.name == "qemu-system-aarch64" }
+}
+
+fun applyQemuPermissions(context: Context) {
+    val baseDir = File(context.filesDir, "qemu_packages")
+    if (!baseDir.exists()) return
+    baseDir.walkTopDown().forEach { file ->
+        if (file.isFile && (file.parentFile?.name == "bin" || file.name.startsWith("qemu-"))) {
+            file.setReadable(true, false)
+            file.setExecutable(true, false)
+            try {
+                Runtime.getRuntime().exec(arrayOf("chmod", "755", file.absolutePath)).waitFor()
+            } catch (_: Exception) {
+            }
+        }
+    }
+}
+
+suspend fun extractTarGz(archiveFile: File, destDir: File) = withContext(Dispatchers.IO) {
+    val canonicalDest = destDir.canonicalFile
+    GZIPInputStream(BufferedInputStream(FileInputStream(archiveFile))).use { gzipIn ->
+        val header = ByteArray(512)
+        while (true) {
+            val readHeader = readFull(gzipIn, header, 512)
+            if (readHeader < 512 || header.all { it == 0.toByte() }) break
+
+            val name = parseTarString(header, 0, 100)
+            val prefix = parseTarString(header, 345, 155)
+            val entryName = if (prefix.isNotEmpty()) "$prefix/$name" else name
+            val size = parseTarOctal(header, 124, 12)
+            val typeFlag = header[156].toInt().toChar()
+
+            val outFile = File(canonicalDest, entryName).canonicalFile
+            if (!outFile.path.startsWith(canonicalDest.path + File.separator) && outFile != canonicalDest) {
+                skipTarBytes(gzipIn, size)
+                skipTarPadding(gzipIn, size)
+                continue
+            }
+
+            if (typeFlag == '5' || entryName.endsWith("/")) {
+                outFile.mkdirs()
+            } else if (typeFlag == '0' || typeFlag == '\u0000') {
+                outFile.parentFile?.mkdirs()
+                FileOutputStream(outFile).use { out ->
+                    var remaining = size
+                    val buf = ByteArray(8192)
+                    while (remaining > 0) {
+                        val n = gzipIn.read(buf, 0, minOf(remaining, buf.size.toLong()).toInt())
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        remaining -= n
+                    }
+                }
+            } else {
+                skipTarBytes(gzipIn, size)
+            }
+            skipTarPadding(gzipIn, size)
+        }
+    }
+}
+
+private fun readFull(input: InputStream, buf: ByteArray, length: Int): Int {
+    var total = 0
+    while (total < length) {
+        val r = input.read(buf, total, length - total)
+        if (r <= 0) break
+        total += r
+    }
+    return total
+}
+
+private fun parseTarString(buf: ByteArray, offset: Int, length: Int): String {
+    val end = offset + length
+    var i = offset
+    while (i < end && buf[i] != 0.toByte()) i++
+    return String(buf, offset, i - offset, Charsets.UTF_8).trim()
+}
+
+private fun parseTarOctal(buf: ByteArray, offset: Int, length: Int): Long {
+    var value = 0L
+    for (i in offset until offset + length) {
+        val c = buf[i].toInt().toChar()
+        if (c in '0'..'7') value = value * 8 + (c - '0')
+    }
+    return value
+}
+
+private fun skipTarBytes(input: InputStream, count: Long) {
+    var remaining = count
+    val buf = ByteArray(8192)
+    while (remaining > 0) {
+        val r = input.read(buf, 0, minOf(remaining, buf.size.toLong()).toInt())
+        if (r <= 0) break
+        remaining -= r
+    }
+}
+
+private fun skipTarPadding(input: InputStream, size: Long) {
+    val mod = (size % 512).toInt()
+    if (mod != 0) skipTarBytes(input, (512 - mod).toLong())
 }
